@@ -24,8 +24,9 @@ public final class ProductionController {
     private var frameCounter: Int64 = 0
     private var isStarted = false
 
-    public init(store: SwitcherStore = SwitcherStore()) {
-        self.store = store
+    public init(store: SwitcherStore? = nil) {
+        let resolvedStore = store ?? SwitcherStore()
+        self.store = resolvedStore
         self.compositor = MetalCompositor()
         self.sourceManager = compositor.map { SourceManager(device: $0.device) }
         self.audioEngine = AudioMixerEngine()
@@ -33,7 +34,7 @@ public final class ProductionController {
         self.recorder = RecorderOutput()
         self.rtmpStreamer = RTMPStreamerOutput()
         self.externalDisplay = ExternalDisplayOutput()
-        self.webController = WebControllerServer(store: store, port: 8088)
+        self.webController = WebControllerServer(store: resolvedStore, port: 8088)
 
         wireCallbacks()
     }
