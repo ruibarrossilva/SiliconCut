@@ -1,0 +1,85 @@
+name: Build macOS Apple Silicon Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apple-silicon:
+    name: Build SiliconCut (macOS arm64)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Apple Silicon Toolchain
+        run: |
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      - name: Run Core Unit Tests
+        run: swift test
+
+      - name: Build SiliconCut.app (Apple Silicon arm64)
+        run: |
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh
+          file dist/SiliconCut.app/Contents/MacOS/SiliconCut
+
+      - name: Package .zip and .dmg installers
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/SiliconCut.app dist/SiliconCut-macOS-AppleSilicon.zip
+          hdiutil create -volname "SiliconCut" \
+            -srcfolder dist/SiliconCut.app \
+            -ov -format UDZO \
+            dist/SiliconCut-macOS-AppleSilicon.dmg
+          ls -lh dist/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SiliconCut-macOS-AppleSilicon
+          path: |
+            dist/SiliconCut-macOS-AppleSilicon.dmg
+            dist/SiliconCut-macOS-AppleSilicon.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="v1.0.0"
+          fi
+          NOTES="## SiliconCut Studio — macOS Apple Silicon (M1 / M2 / M3 / M4)
+
+          Download nativo compilado em Apple Silicon (arm64) com SwiftUI + Metal + VideoToolbox.
+
+          ### Instalação
+          1. Baixe **SiliconCut-macOS-AppleSilicon.dmg** (ou o **.zip**).
+          2. Arraste **SiliconCut.app** para a pasta **Aplicativos**.
+          3. Como o app usa assinatura local (sem conta Apple Developer paga), na primeira vez clique com o botão direito → **Abrir**, ou execute no Terminal:
+             \`\`\`bash
+             xattr -cr /Applications/SiliconCut.app
+             open /Applications/SiliconCut.app
+             \`\`\`"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/SiliconCut-macOS-AppleSilicon.dmg \
+              dist/SiliconCut-macOS-AppleSilicon.zip \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/SiliconCut-macOS-AppleSilicon.dmg \
+              dist/SiliconCut-macOS-AppleSilicon.zip \
+              --title "SiliconCut $TAG (macOS Apple Silicon)" \
+              --notes "$NOTES"
+          fi

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>pt-BR</string>
+    <key>CFBundleDisplayName</key>
+    <string>SiliconCut</string>
+    <key>CFBundleExecutable</key>
+    <string>SiliconCut</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.siliconcut.studio</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>SiliconCut</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>SiliconCut precisa acessar suas câmeras e placas de captura HDMI/UVC para corte ao vivo.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>SiliconCut precisa acessar microfones e interfaces de áudio para o mixer de transmissão.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>SiliconCut executa o Web Controller na porta 8088 para controle remoto via iPad, celular ou Stream Deck.</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+</dict>
+</plist>
