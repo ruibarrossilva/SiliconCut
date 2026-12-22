@@ -24,15 +24,68 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Import Apple Developer ID Certificates (Optional)
+        if: ${{ secrets.APPLE_CERT_BASE64 != '' }}
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS="siliconcut-ci-temp"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          echo "$APPLE_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/app_cert.p12"
+          security import "$RUNNER_TEMP/app_cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+
+          if [ -n "${APPLE_INSTALLER_CERT_BASE64:-}" ]; then
+            echo "$APPLE_INSTALLER_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/installer_cert.p12"
+            security import "$RUNNER_TEMP/installer_cert.p12" -P "${APPLE_INSTALLER_CERT_PASSWORD:-$APPLE_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          fi
+
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          APP_ID_LINE="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep "Developer ID Application" | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+          INST_ID_LINE="$(security find-identity -v "$KEYCHAIN_PATH" | grep "Developer ID Installer" | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+          echo "APPLE_SIGNING_IDENTITY=${APP_ID_LINE}" >> "$GITHUB_ENV"
+          echo "APPLE_INSTALLER_IDENTITY=${INST_ID_LINE}" >> "$GITHUB_ENV"
+
       - name: Run Core Unit Tests
         run: swift test
 
       - name: Build SiliconCut.app, .pkg Installer, .dmg and .zip
         run: |
-          chmod +x scripts/build_app.sh scripts/generate_icon.swift
+          chmod +x scripts/build_app.sh scripts/generate_icon.swift scripts/install_macos.sh
           ./scripts/build_app.sh
           file dist/SiliconCut.app/Contents/MacOS/SiliconCut
           ls -la dist/SiliconCut.app/Contents/Resources/
+
+      - name: Notarize with Apple (Optional when Apple Developer Secrets are configured)
+        if: ${{ env.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit dist/SiliconCut-macOS-AppleSilicon.dmg \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple dist/SiliconCut-macOS-AppleSilicon.dmg
+
+          if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
+            xcrun notarytool submit dist/SiliconCut-Installer-AppleSilicon.pkg \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple dist/SiliconCut-Installer-AppleSilicon.pkg
+          fi
 
       - name: Smoke-Test Real macOS App Launch (Anti-Crash Verification)
         run: |
@@ -52,20 +105,14 @@ jobs:
             wait "$APP_PID" 2>/dev/null || true
           else
             echo "✗ ERRO: SiliconCut.app fechou inesperadamente durante o teste de abertura!"
-            echo "--- stdout/stderr ---"
             cat /tmp/siliconcut_smoke.log || true
-            echo "--- Crash Reports ---"
-            ls -la ~/Library/Logs/DiagnosticReports/ || true
-            for f in ~/Library/Logs/DiagnosticReports/SiliconCut*; do
-              [ -f "$f" ] && head -80 "$f"
-            done
             exit 1
           fi
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SiliconCut-macOS-AppleSilicon-v1.1.0
+          name: SiliconCut-macOS-AppleSilicon-v1.2.0
           path: |
             dist/SiliconCut-Installer-AppleSilicon.pkg
             dist/SiliconCut-macOS-AppleSilicon.dmg
@@ -77,29 +124,28 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            TAG="v1.1.0"
+            TAG="v1.2.0"
           fi
           cat <<'EOF' > /tmp/release_notes.md
-          ## SiliconCut Studio v1.1.0 — Aplicativo Nativo macOS (Apple Silicon M1 / M2 / M3 / M4)
+          ## SiliconCut Studio v1.2.0 — Aplicativo Nativo macOS (Apple Silicon M1 / M2 / M3 / M4)
 
-          ### O que foi corrigido nesta versão
-          - **Corrigido o loop de "Reabrir" (crash na inicialização):** removida a dependência de `Bundle.module` (shaders Metal agora pré-compilados em `default.metallib` e embutidos no binário), `AVAudioEngine` blindado contra incompatibilidade de formato/microfone no boot, e permissões de Câmera/Microfone/Tela solicitadas sob demanda pelo botão **Câmera/Mic/Tela** (evitando o loop de *Quit & Reopen* do macOS).
-          - **Aplicativo instalado completo no macOS:** adicionado ícone nativo (`AppIcon.icns`), `NSApplicationDelegate` de aplicativo regular (Dock + Menu Bar), **Instalador oficial `.pkg`** (instala diretamente em `/Applications/SiliconCut.app`) e **`.dmg`** com atalho arrasta-e-solta para `Applications`.
-          - **Validado com teste real de abertura em Apple Silicon:** o CI agora executa o `SiliconCut.app` no runner macOS antes de publicar o Release.
+          ### Correções críticas na v1.2.0 (Fix definitivo do loop "Reabrir")
+          - **Corrigido crash fatal do Metal GPU no primeiro frame:** no Apple Silicon real, `CVMetalTextureCacheCreateTextureFromImage` sem `MTLTextureUsage.renderTarget` abortava o processo ao abrir o `MTLRenderCommandEncoder`. Agora o barramento Program renderiza em `finalProgramTexture` dedicado e copia com `kCVMetalTextureUsage` explícito para o `CVPixelBuffer`.
+          - **Corrigido bug de encoders Metal aninhados:** todas as texturas de entrada e overlays agora são resolvidas antes de abrir o `MTLRenderCommandEncoder`, eliminando assertions do Metal com câmeras NV12.
+          - **Shaders Metal compatíveis com macOS 14, 15 e 26+:** `default.metallib` compilado com `-mmacosx-version-min=14.0` + fallback embutido.
+          - **Log diagnóstico automático:** gravado em `~/Library/Logs/SiliconCut/launch.log`.
 
-          ### Como instalar no seu Mac
-          **Opção 1 — Instalador oficial (.pkg) (Recomendado):**
-          1. Baixe **SiliconCut-Installer-AppleSilicon.pkg**.
-          2. Clique com o botão direito no arquivo → **Abrir** e avance no Assistente de Instalação do macOS.
-          3. O **SiliconCut** será instalado em **Aplicativos** (`/Applications/SiliconCut.app`), pronto no Launchpad e no Spotlight.
+          ### Instalação Recomendada (1 comando — instala em `/Applications` SEM aviso do Gatekeeper)
+          Abra o **Terminal** no seu Mac e execute:
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/ruibarrossilva/SiliconCut/main/scripts/install_macos.sh | bash
+          ```
 
-          **Opção 2 — Imagem de disco (.dmg):**
-          1. Baixe **SiliconCut-macOS-AppleSilicon.dmg**, abra e arraste **SiliconCut.app** para a pasta **Applications**.
-          2. Se o Gatekeeper solicitar liberação na primeira abertura, execute uma única vez no Terminal:
-             ```bash
-             xattr -cr /Applications/SiliconCut.app
-             open /Applications/SiliconCut.app
-             ```
+          ### Instalação Manual (`.pkg` ou `.dmg`)
+          - **Instalador `.pkg`:** clique com botão direito → **Abrir** para instalar em `/Applications/SiliconCut.app`.
+          - **`.dmg`:** arraste **SiliconCut.app** para **Applications**.
+
+          > **Sobre assinatura oficial Apple Developer ID:** O workflow já suporta assinatura oficial + notarização automática via Apple (`notarytool`). Basta configurar os Secrets `APPLE_CERT_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_INSTALLER_CERT_BASE64`, `APPLE_ID`, `APPLE_APP_PASSWORD` e `APPLE_TEAM_ID` no repositório.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -108,12 +154,13 @@ jobs:
               dist/SiliconCut-macOS-AppleSilicon.dmg \
               dist/SiliconCut-macOS-AppleSilicon.zip \
               --clobber
-            gh release edit "$TAG" --notes-file /tmp/release_notes.md
+            gh release edit "$TAG" --notes-file /tmp/release_notes.md --latest
           else
             gh release create "$TAG" \
               dist/SiliconCut-Installer-AppleSilicon.pkg \
               dist/SiliconCut-macOS-AppleSilicon.dmg \
               dist/SiliconCut-macOS-AppleSilicon.zip \
-              --title "SiliconCut $TAG (macOS Apple Silicon — Instalador .pkg e .dmg)" \
-              --notes-file /tmp/release_notes.md
+              --title "SiliconCut $TAG (macOS Apple Silicon — Fix Metal Crash + Instalador)" \
+              --notes-file /tmp/release_notes.md \
+              --latest
           fi

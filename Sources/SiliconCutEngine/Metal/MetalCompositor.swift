@@ -337,29 +337,23 @@ public final class MetalCompositor: @unchecked Sendable {
             renderPattern(into: pgmBaseTarget, mode: 0, hexColor: "#000000", commandBuffer: cmd)
         }
 
-        // 3. Acquire Zero-Copy IOSurface Output PixelBuffer for Hardware Encoder / Recorder
-        var outputPixelBuffer: CVPixelBuffer?
-        var outputMetalTexture: MTLTexture?
-        if let pool = pixelBufferPool, let cache = textureCache {
-            var pb: CVPixelBuffer?
-            if CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess,
-               let pb {
-                var cvTex: CVMetalTexture?
-                if CVMetalTextureCacheCreateTextureFromImage(
-                    kCFAllocatorDefault, cache, pb, nil,
-                    .bgra8Unorm, currentWidth, currentHeight, 0, &cvTex
-                ) == kCVReturnSuccess, let cvTex {
-                    outputPixelBuffer = pb
-                    outputMetalTexture = CVMetalTextureGetTexture(cvTex)
-                }
+        // 3. Pre-resolve all active Overlay textures BEFORE opening the Program render encoder
+        // (avoids nested MTLRenderCommandEncoder assertions when NV12 conversion runs on `cmd`).
+        var resolvedOverlays: [(texture: MTLTexture, transform: InputTransform, chroma: ChromaKeySettings, grade: ColorGradeSettings)] = []
+        for overlay in snapshot.overlays where overlay.isVisible && overlay.opacity > 0.001 {
+            guard let ovID = overlay.inputID,
+                  let ovInput = snapshot.inputsByID[ovID],
+                  let ovTex = sourceProvider(ovID, cmd) else {
+                continue
             }
+            var ovTransform = ovInput.transform
+            ovTransform.opacity *= overlay.opacity
+            resolvedOverlays.append((ovTex, ovTransform, ovInput.chromaKey, ovInput.colorGrade))
         }
 
-        let targetPGM = outputMetalTexture ?? pgmOutTarget
-
-        // 4. Execute Transition Shader (PGM Base <-> PVW + FTB)
+        // 4. Execute Transition Shader + Downstream Overlays 1..4 into dedicated GPU renderTarget (`pgmOutTarget`)
         let transPass = MTLRenderPassDescriptor()
-        transPass.colorAttachments[0].texture = targetPGM
+        transPass.colorAttachments[0].texture = pgmOutTarget
         transPass.colorAttachments[0].loadAction = .clear
         transPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         transPass.colorAttachments[0].storeAction = .store
@@ -378,28 +372,59 @@ public final class MetalCompositor: @unchecked Sendable {
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<TransitionUniformsGPU>.stride, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-            // 5. Composite Downstream Overlays 1..4 on top of Program
-            for overlay in snapshot.overlays where overlay.isVisible && overlay.opacity > 0.001 {
-                guard let ovID = overlay.inputID,
-                      let ovInput = snapshot.inputsByID[ovID],
-                      let ovTex = sourceProvider(ovID, cmd) else {
-                    continue
-                }
-                var ovTransform = ovInput.transform
-                ovTransform.opacity *= overlay.opacity
+            for item in resolvedOverlays {
                 drawLayer(
                     encoder: enc,
-                    texture: ovTex,
-                    transform: ovTransform,
-                    chroma: ovInput.chromaKey,
-                    grade: ovInput.colorGrade
+                    texture: item.texture,
+                    transform: item.transform,
+                    chroma: item.chroma,
+                    grade: item.grade
                 )
             }
 
             enc.endEncoding()
         }
 
+        // 5. Copy Program GPU texture into an IOSurface-backed CVPixelBuffer ONLY when outputs listen
+        var outputPixelBuffer: CVPixelBuffer?
+        var retainedCVTex: CVMetalTexture?
+        if onProgramPixelBuffer != nil, let pool = pixelBufferPool, let cache = textureCache {
+            var pb: CVPixelBuffer?
+            if CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess,
+               let pb {
+                let usageAttrs: [String: Any] = [
+                    kCVMetalTextureUsage as String: MTLTextureUsage.renderTarget.union(.shaderRead).rawValue
+                ]
+                var cvTex: CVMetalTexture?
+                if CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pb, usageAttrs as CFDictionary,
+                    .bgra8Unorm, currentWidth, currentHeight, 0, &cvTex
+                ) == kCVReturnSuccess,
+                   let cvTex,
+                   let dstTex = CVMetalTextureGetTexture(cvTex),
+                   let blit = cmd.makeBlitCommandEncoder() {
+                    let copyW = min(pgmOutTarget.width, dstTex.width)
+                    let copyH = min(pgmOutTarget.height, dstTex.height)
+                    blit.copy(
+                        from: pgmOutTarget,
+                        sourceSlice: 0,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: MTLSize(width: copyW, height: copyH, depth: 1),
+                        to: dstTex,
+                        destinationSlice: 0,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                    blit.endEncoding()
+                    outputPixelBuffer = pb
+                    retainedCVTex = cvTex
+                }
+            }
+        }
+
         cmd.addCompletedHandler { [weak self] _ in
+            _ = retainedCVTex // Keep CVMetalTexture alive until GPU finishes blit
             guard let self else { return }
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - frameStart) * 1000.0
             self.onFrameTelemetry?(elapsedMs)
@@ -412,7 +437,7 @@ public final class MetalCompositor: @unchecked Sendable {
 
         frameLock.withLock { state in
             state.preview = pvwTarget
-            state.program = targetPGM
+            state.program = pgmOutTarget
         }
 
         if let cache = textureCache {
@@ -434,6 +459,17 @@ public final class MetalCompositor: @unchecked Sendable {
         } else if input.kind == .colorMatte {
             renderPattern(into: target, mode: 0, hexColor: input.matteColorHex, commandBuffer: commandBuffer)
         } else {
+            // Resolve base and sub-layer textures BEFORE opening the render command encoder
+            // to guarantee zero nested MTLRenderCommandEncoder assertions.
+            let baseTex = sourceProvider(input.id, commandBuffer)
+            var subLayers: [(texture: MTLTexture, transform: InputTransform, chroma: ChromaKeySettings, grade: ColorGradeSettings)] = []
+            for layer in input.multiViewLayers where layer.isEnabled {
+                if let subInput = snapshot.inputsByID[layer.sourceInputID],
+                   let subTex = sourceProvider(subInput.id, commandBuffer) {
+                    subLayers.append((subTex, layer.transform, subInput.chromaKey, subInput.colorGrade))
+                }
+            }
+
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
             pass.colorAttachments[0].loadAction = .clear
@@ -441,7 +477,7 @@ public final class MetalCompositor: @unchecked Sendable {
             pass.colorAttachments[0].storeAction = .store
 
             if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
-                if let baseTex = sourceProvider(input.id, commandBuffer) {
+                if let baseTex {
                     drawLayer(
                         encoder: enc,
                         texture: baseTex,
@@ -450,18 +486,14 @@ public final class MetalCompositor: @unchecked Sendable {
                         grade: input.colorGrade
                     )
                 }
-                // Composite any PiP / MultiView sub-layers attached to this input
-                for layer in input.multiViewLayers where layer.isEnabled {
-                    if let subInput = snapshot.inputsByID[layer.sourceInputID],
-                       let subTex = sourceProvider(subInput.id, commandBuffer) {
-                        drawLayer(
-                            encoder: enc,
-                            texture: subTex,
-                            transform: layer.transform,
-                            chroma: subInput.chromaKey,
-                            grade: subInput.colorGrade
-                        )
-                    }
+                for sub in subLayers {
+                    drawLayer(
+                        encoder: enc,
+                        texture: sub.texture,
+                        transform: sub.transform,
+                        chroma: sub.chroma,
+                        grade: sub.grade
+                    )
                 }
                 enc.endEncoding()
             }

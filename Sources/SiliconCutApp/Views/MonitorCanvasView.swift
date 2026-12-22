@@ -149,7 +149,9 @@ private struct MetalMonitorRepresentable: NSViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
-            guard let drawable = view.currentDrawable else { return }
+            guard view.drawableSize.width > 0,
+                  view.drawableSize.height > 0,
+                  let drawable = view.currentDrawable else { return }
             let sourceTex = (bus == .preview)
                 ? compositor.latestPreviewTexture
                 : compositor.latestProgramTexture

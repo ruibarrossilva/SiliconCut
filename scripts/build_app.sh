@@ -6,11 +6,15 @@ set -euo pipefail
 #   2) dist/SiliconCut-Installer-AppleSilicon.pkg (official macOS Installer -> /Applications/SiliconCut.app)
 #   3) dist/SiliconCut-macOS-AppleSilicon.dmg (DMG with SiliconCut.app + Applications symlink)
 #   4) dist/SiliconCut-macOS-AppleSilicon.zip (portable app archive)
+#
+# Optional official Apple Developer signing environment variables:
+#   APPLE_SIGNING_IDENTITY    e.g. "Developer ID Application: Your Name (TEAMID)"
+#   APPLE_INSTALLER_IDENTITY  e.g. "Developer ID Installer: Your Name (TEAMID)"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/SiliconCut.app"
 
@@ -37,20 +41,28 @@ swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICONSET_DIR"
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
-# 3. Pre-compile Metal shaders into default.metallib when Xcode Metal toolchain is installed
+# 3. Pre-compile Metal shaders targeting macOS 14+ (compatible with macOS 14, 15, 26+)
 if command -v xcrun >/dev/null 2>&1; then
-    echo "==> Pré-compilando Shaders.metal -> default.metallib..."
-    if xcrun -sdk macosx metal -c "$ROOT_DIR/Sources/SiliconCutEngine/Metal/Shaders.metal" -o "$DIST_DIR/Shaders.air" 2>/dev/null; then
+    echo "==> Pré-compilando Shaders.metal (macOS 14+) -> default.metallib..."
+    if xcrun -sdk macosx metal -mmacosx-version-min=14.0 -c "$ROOT_DIR/Sources/SiliconCutEngine/Metal/Shaders.metal" -o "$DIST_DIR/Shaders.air" 2>/dev/null; then
         xcrun -sdk macosx metallib "$DIST_DIR/Shaders.air" -o "$APP_BUNDLE/Contents/Resources/default.metallib" || true
         rm -f "$DIST_DIR/Shaders.air"
     else
-        echo "    (Metal CLI indisponível; o app usará compilação em tempo real com EmbeddedMetalShaders.)"
+        echo "    (Metal CLI indisponível; o app usará EmbeddedMetalShaders.)"
     fi
 fi
 
-# 4. Clean ad-hoc codesign WITHOUT conflicting sandbox/hardened-runtime entitlements
-echo "==> Assinando bundle SiliconCut.app (ad-hoc limpo para Apple Silicon)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+# 4. Code Signing (Official Apple Developer ID if provided, otherwise clean local ad-hoc)
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    echo "==> Assinando SiliconCut.app com Apple Developer ID: ${APPLE_SIGNING_IDENTITY}"
+    codesign --force --deep --options runtime --timestamp \
+        --entitlements "$ROOT_DIR/Resources/SiliconCut.entitlements" \
+        --sign "$APPLE_SIGNING_IDENTITY" \
+        "$APP_BUNDLE"
+else
+    echo "==> Assinando SiliconCut.app (assinatura ad-hoc local)..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 # 5. Build official macOS .pkg Installer (installs directly to /Applications/SiliconCut.app)
@@ -64,9 +76,18 @@ pkgbuild \
     --version "$VERSION" \
     "$PKG_COMPONENT"
 
-productbuild \
-    --package "$PKG_COMPONENT" \
-    "$PKG_FINAL"
+if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
+    echo "==> Assinando .pkg com Apple Developer ID Installer: ${APPLE_INSTALLER_IDENTITY}"
+    productbuild \
+        --package "$PKG_COMPONENT" \
+        --sign "$APPLE_INSTALLER_IDENTITY" \
+        --timestamp \
+        "$PKG_FINAL"
+else
+    productbuild \
+        --package "$PKG_COMPONENT" \
+        "$PKG_FINAL"
+fi
 rm -f "$PKG_COMPONENT"
 
 # 6. Build polished .dmg with SiliconCut.app + Applications drag-and-drop shortcut
@@ -81,6 +102,10 @@ hdiutil create \
     -ov -format UDZO \
     "$DIST_DIR/SiliconCut-macOS-AppleSilicon.dmg"
 rm -rf "$DMG_STAGE"
+
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DIST_DIR/SiliconCut-macOS-AppleSilicon.dmg"
+fi
 
 # 7. Build portable .zip archive
 echo "==> Criando arquivo portátil (.zip)..."
