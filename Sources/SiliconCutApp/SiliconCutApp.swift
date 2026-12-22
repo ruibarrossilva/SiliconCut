@@ -1,17 +1,42 @@
 import SwiftUI
+import AppKit
 import SiliconCutCore
 import SiliconCutEngine
 
+/// Proper macOS application delegate ensuring SiliconCut launches as a regular foreground
+/// desktop application with Dock icon, Menu Bar, and clean shutdown behavior.
+@MainActor
+final class SiliconCutAppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onTerminate?()
+    }
+}
+
 @main
 struct SiliconCutApp: App {
+    @NSApplicationDelegateAdaptor(SiliconCutAppDelegate.self) private var appDelegate
     @State private var controller = ProductionController()
 
     var body: some Scene {
         WindowGroup("SiliconCut Studio — Apple Silicon Broadcast Switcher") {
             StudioMainView(controller: controller)
                 .preferredColorScheme(.dark)
-                .frame(minWidth: 1200, minHeight: 740)
+                .frame(minWidth: 1180, minHeight: 720)
                 .onAppear {
+                    appDelegate.onTerminate = { [weak controller] in
+                        controller?.stop()
+                    }
                     controller.start()
                 }
                 .onDisappear {
@@ -62,6 +87,12 @@ struct SiliconCutApp: App {
                         }
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(num)")), modifiers: [.command])
+                }
+            }
+
+            CommandMenu("Dispositivos") {
+                Button("Autorizar Câmera, Microfone e Tela") {
+                    controller.requestDevicePermissionsAndReconnect()
                 }
             }
 

@@ -113,6 +113,24 @@ public final class ProductionController {
         store.log("Motor Metal Apple Silicon iniciado (\(store.resolution.rawValue) @ \(store.frameRate.label)).")
     }
 
+    /// Requests Camera, Microphone, and Screen Recording permissions on demand and starts authorized sources.
+    public func requestDevicePermissionsAndReconnect() {
+        Task { @MainActor in
+            let camOK = await CameraCaptureSource.requestCameraPermission()
+            let micOK = await audioEngine.requestMicrophoneAccessAndAttach()
+            let screenOK = ScreenCaptureSource.requestScreenCapturePermission()
+
+            for input in store.inputs {
+                if (input.kind == .camera || input.kind == .captureCard) && camOK {
+                    sourceManager?.register(input: input)
+                } else if input.kind == .screenCapture && screenOK {
+                    sourceManager?.register(input: input)
+                }
+            }
+            store.log("Permissões — Câmera: \(camOK ? "OK" : "Pendente"), Mic: \(micOK ? "OK" : "Pendente"), Tela: \(screenOK ? "OK" : "Abra Ajustes do Sistema").")
+        }
+    }
+
     public func stop() {
         isStarted = false
         renderTimer?.cancel()

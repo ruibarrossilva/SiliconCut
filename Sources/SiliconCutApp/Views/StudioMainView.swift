@@ -148,6 +148,16 @@ struct StudioMainView: View {
             .help("Mostrar/Ocultar Mixer de Áudio")
 
             Button {
+                controller.requestDevicePermissionsAndReconnect()
+            } label: {
+                Label("Câmera/Mic/Tela", systemImage: "video.badge.checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Solicitar permissões de Câmera, Microfone e Captura de Tela do macOS")
+
+            Button {
                 showSettings = true
             } label: {
                 Label("Saídas / Config", systemImage: "gearshape.2.fill")

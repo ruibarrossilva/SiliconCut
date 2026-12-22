@@ -20,8 +20,8 @@ let package = Package(
             name: "SiliconCutEngine",
             dependencies: ["SiliconCutCore"],
             path: "Sources/SiliconCutEngine",
-            resources: [
-                .copy("Metal/Shaders.metal")
+            exclude: [
+                "Metal/Shaders.metal"
             ],
             linkerSettings: [
                 .linkedFramework("Metal"),

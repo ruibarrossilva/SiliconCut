@@ -60,14 +60,24 @@ public final class CameraCaptureSource: NSObject, VideoSource, AVCaptureVideoDat
     public func start() async {
         guard !isRunning else { return }
 
-        let authorized = await requestCameraAuthorization()
-        guard authorized else {
-            print("[CameraCaptureSource] Camera permission denied for input \(inputID)")
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            print("[CameraCaptureSource] Camera permission not yet granted; waiting for user activation.")
             return
         }
 
         captureQueue.async { [weak self] in
             self?.configureAndStartSession()
+        }
+    }
+
+    public static func requestCameraPermission() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .video)
+        default:
+            return false
         }
     }
 

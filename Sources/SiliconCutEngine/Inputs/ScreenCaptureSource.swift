@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
@@ -68,6 +69,22 @@ public final class ScreenCaptureSource: NSObject, VideoSource, SCStreamOutput, @
 
     public func start() async {
         guard !isRunning else { return }
+        // Do not invoke ScreenCaptureKit on startup before permission is granted,
+        // otherwise macOS prompts "Quit & Reopen" in a loop on first launch.
+        guard CGPreflightScreenCaptureAccess() else {
+            print("[ScreenCaptureSource] Screen Recording permission not yet granted; waiting for user activation.")
+            return
+        }
+        await startCaptureInternal()
+    }
+
+    /// Explicitly prompts macOS for Screen Recording permission when triggered by the user.
+    public static func requestScreenCapturePermission() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        return CGRequestScreenCaptureAccess()
+    }
+
+    private func startCaptureInternal() async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let filter: SCContentFilter

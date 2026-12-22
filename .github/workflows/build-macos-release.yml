@@ -27,26 +27,47 @@ jobs:
       - name: Run Core Unit Tests
         run: swift test
 
-      - name: Build SiliconCut.app (Apple Silicon arm64)
+      - name: Build SiliconCut.app, .pkg Installer, .dmg and .zip
         run: |
-          chmod +x scripts/build_app.sh
+          chmod +x scripts/build_app.sh scripts/generate_icon.swift
           ./scripts/build_app.sh
           file dist/SiliconCut.app/Contents/MacOS/SiliconCut
+          ls -la dist/SiliconCut.app/Contents/Resources/
 
-      - name: Package .zip and .dmg installers
+      - name: Smoke-Test Real macOS App Launch (Anti-Crash Verification)
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/SiliconCut.app dist/SiliconCut-macOS-AppleSilicon.zip
-          hdiutil create -volname "SiliconCut" \
-            -srcfolder dist/SiliconCut.app \
-            -ov -format UDZO \
-            dist/SiliconCut-macOS-AppleSilicon.dmg
-          ls -lh dist/
+          echo "==> Verificando estrutura do instalador .pkg..."
+          rm -rf /tmp/pkg_inspect
+          pkgutil --expand dist/SiliconCut-Installer-AppleSilicon.pkg /tmp/pkg_inspect
+          ls -la /tmp/pkg_inspect
+
+          echo "==> Testando execução real de SiliconCut.app no macOS Apple Silicon..."
+          dist/SiliconCut.app/Contents/MacOS/SiliconCut > /tmp/siliconcut_smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 5
+
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "✓ SiliconCut.app iniciou e permaneceu estável em execução (PID $APP_PID) sem crash!"
+            kill "$APP_PID" 2>/dev/null || true
+            wait "$APP_PID" 2>/dev/null || true
+          else
+            echo "✗ ERRO: SiliconCut.app fechou inesperadamente durante o teste de abertura!"
+            echo "--- stdout/stderr ---"
+            cat /tmp/siliconcut_smoke.log || true
+            echo "--- Crash Reports ---"
+            ls -la ~/Library/Logs/DiagnosticReports/ || true
+            for f in ~/Library/Logs/DiagnosticReports/SiliconCut*; do
+              [ -f "$f" ] && head -80 "$f"
+            done
+            exit 1
+          fi
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SiliconCut-macOS-AppleSilicon
+          name: SiliconCut-macOS-AppleSilicon-v1.1.0
           path: |
+            dist/SiliconCut-Installer-AppleSilicon.pkg
             dist/SiliconCut-macOS-AppleSilicon.dmg
             dist/SiliconCut-macOS-AppleSilicon.zip
 
@@ -56,30 +77,43 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            TAG="v1.0.0"
+            TAG="v1.1.0"
           fi
-          NOTES="## SiliconCut Studio — macOS Apple Silicon (M1 / M2 / M3 / M4)
+          cat <<'EOF' > /tmp/release_notes.md
+          ## SiliconCut Studio v1.1.0 — Aplicativo Nativo macOS (Apple Silicon M1 / M2 / M3 / M4)
 
-          Download nativo compilado em Apple Silicon (arm64) com SwiftUI + Metal + VideoToolbox.
+          ### O que foi corrigido nesta versão
+          - **Corrigido o loop de "Reabrir" (crash na inicialização):** removida a dependência de `Bundle.module` (shaders Metal agora pré-compilados em `default.metallib` e embutidos no binário), `AVAudioEngine` blindado contra incompatibilidade de formato/microfone no boot, e permissões de Câmera/Microfone/Tela solicitadas sob demanda pelo botão **Câmera/Mic/Tela** (evitando o loop de *Quit & Reopen* do macOS).
+          - **Aplicativo instalado completo no macOS:** adicionado ícone nativo (`AppIcon.icns`), `NSApplicationDelegate` de aplicativo regular (Dock + Menu Bar), **Instalador oficial `.pkg`** (instala diretamente em `/Applications/SiliconCut.app`) e **`.dmg`** com atalho arrasta-e-solta para `Applications`.
+          - **Validado com teste real de abertura em Apple Silicon:** o CI agora executa o `SiliconCut.app` no runner macOS antes de publicar o Release.
 
-          ### Instalação
-          1. Baixe **SiliconCut-macOS-AppleSilicon.dmg** (ou o **.zip**).
-          2. Arraste **SiliconCut.app** para a pasta **Aplicativos**.
-          3. Como o app usa assinatura local (sem conta Apple Developer paga), na primeira vez clique com o botão direito → **Abrir**, ou execute no Terminal:
-             \`\`\`bash
+          ### Como instalar no seu Mac
+          **Opção 1 — Instalador oficial (.pkg) (Recomendado):**
+          1. Baixe **SiliconCut-Installer-AppleSilicon.pkg**.
+          2. Clique com o botão direito no arquivo → **Abrir** e avance no Assistente de Instalação do macOS.
+          3. O **SiliconCut** será instalado em **Aplicativos** (`/Applications/SiliconCut.app`), pronto no Launchpad e no Spotlight.
+
+          **Opção 2 — Imagem de disco (.dmg):**
+          1. Baixe **SiliconCut-macOS-AppleSilicon.dmg**, abra e arraste **SiliconCut.app** para a pasta **Applications**.
+          2. Se o Gatekeeper solicitar liberação na primeira abertura, execute uma única vez no Terminal:
+             ```bash
              xattr -cr /Applications/SiliconCut.app
              open /Applications/SiliconCut.app
-             \`\`\`"
+             ```
+          EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
+              dist/SiliconCut-Installer-AppleSilicon.pkg \
               dist/SiliconCut-macOS-AppleSilicon.dmg \
               dist/SiliconCut-macOS-AppleSilicon.zip \
               --clobber
+            gh release edit "$TAG" --notes-file /tmp/release_notes.md
           else
             gh release create "$TAG" \
+              dist/SiliconCut-Installer-AppleSilicon.pkg \
               dist/SiliconCut-macOS-AppleSilicon.dmg \
               dist/SiliconCut-macOS-AppleSilicon.zip \
-              --title "SiliconCut $TAG (macOS Apple Silicon)" \
-              --notes "$NOTES"
+              --title "SiliconCut $TAG (macOS Apple Silicon — Instalador .pkg e .dmg)" \
+              --notes-file /tmp/release_notes.md
           fi

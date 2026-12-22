@@ -114,16 +114,12 @@ public final class MetalCompositor: @unchecked Sendable {
         if let defaultLib = device.makeDefaultLibrary() {
             return defaultLib
         }
-        #if SWIFT_PACKAGE
-        if let url = Bundle.module.url(forResource: "Shaders", withExtension: "metal"),
+        if let url = Bundle.main.url(forResource: "Shaders", withExtension: "metal"),
            let source = try? String(contentsOf: url, encoding: .utf8),
            let compiled = try? device.makeLibrary(source: source, options: nil) {
             return compiled
         }
-        #endif
-        if let url = Bundle.main.url(forResource: "Shaders", withExtension: "metal"),
-           let source = try? String(contentsOf: url, encoding: .utf8),
-           let compiled = try? device.makeLibrary(source: source, options: nil) {
+        if let compiled = try? device.makeLibrary(source: EmbeddedMetalShaders.source, options: nil) {
             return compiled
         }
         return nil
