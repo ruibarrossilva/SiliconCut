@@ -25,13 +25,16 @@ jobs:
           swift --version
 
       - name: Import Apple Developer ID Certificates (Optional)
-        if: ${{ secrets.APPLE_CERT_BASE64 != '' }}
         env:
           APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_INSTALLER_CERT_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 }}
           APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
         run: |
+          if [ -z "${APPLE_CERT_BASE64:-}" ]; then
+            echo "Nenhum certificado Apple Developer ID configurado nos Secrets; usando assinatura local."
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASS="siliconcut-ci-temp"
           security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
@@ -65,12 +68,15 @@ jobs:
           ls -la dist/SiliconCut.app/Contents/Resources/
 
       - name: Notarize with Apple (Optional when Apple Developer Secrets are configured)
-        if: ${{ env.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] || [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "Notarização Apple pulada (Secrets APPLE_ID/APPLE_APP_PASSWORD/APPLE_TEAM_ID não configurados)."
+            exit 0
+          fi
           xcrun notarytool submit dist/SiliconCut-macOS-AppleSilicon.dmg \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_PASSWORD" \
